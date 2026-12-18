@@ -1,0 +1,9 @@
+#compiled binaries
+/bin/
+
+#enviroment variables and secrets
+.env
+*.secret
+config.local.*
+
+
