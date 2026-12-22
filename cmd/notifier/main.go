@@ -1,42 +1,41 @@
 package main
 
-import(
-  "context"
-  "fmt"
-  "log"
-  "strings"
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"strings"
 
-  "github.com/Guisn25/EmailNotifier/internal/imap"
+	"github.com/Guisn25/EmailNotifier/internal/imap"
 )
 
-func main(){
-  ctx := context.Background()
+func main() {
+	user := os.Getenv("IMAP_USER")
+	pass := strings.ReplaceAll(os.Getenv("IMAP_APP_PASSWORD"), " ", "")
+	if user == "" || pass == "" {
+		log.Fatal("set IMAP_USER and IMAP_APP_PASSWORD")
+	}
+	if err := run(user, pass); err != nil {
+		log.Fatal(err)
+	}
+}
+func run(user, pass string) error {
+	client, err := imap.Dial(context.Background(), "imap.gmail.com:993")
+	if err != nil {
+		return err
+	}
+	defer client.Close()
 
-  conn, err := imap.Dial(ctx, "imap.gmail.com:993")
-  if err != nil {
-    log.Fatal(err)
-  }
-  defer conn.Close()
+	if err := client.Login(user, pass); err != nil {
+		return err
+	}
+	fmt.Println("logged in")
 
-  greeting, err := conn.ReadLine()
-  if err != nil {
-    log.Fatal(err)
-  }
-  fmt.Println("S:", greeting)
+	if err := client.Logout(); err != nil {
+		return err
+	}
+	fmt.Println("logged out")
 
-  const tag = "A0001"
-  if err := conn.WriteLine(tag + " CAPABILITY"); err != nil {
-    log.Fatal(err)
-  }
-
-  for {
-    line, err := conn.ReadLine()
-    if err != nil {
-      log.Fatal(err)
-    }
-    fmt.Println("S:", line)
-    if strings.HasPrefix(line, tag+" "){
-      break
-    }
-  }
+	return nil
 }
