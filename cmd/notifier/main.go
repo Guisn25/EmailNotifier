@@ -38,6 +38,21 @@ func run(user, pass string) error {
   }
   fmt.Printf("%+v\n", *mb)
 
+  uids, err := client.UIDSearch(imap.SearchCriteria{From: "freedcamp"})
+  if err != nil {
+    return err
+  }
+  fmt.Printf("freedcamp messages: %d\n", len(uids))
+  if n := len(uids); n>0 {
+    fmt.Println("latest UID:", uids[n-1])
+  }
+
+  fresh, err := client.UIDSearch(imap.SearchCriteria{MinUID: mb.UIDNext})
+  if err != nil {
+    return err
+  }
+  fmt.Println("messages newer than UIDNEXT:", len(fresh)) //expect 0
+
 	if err := client.Logout(); err != nil {
 		return err
 	}
