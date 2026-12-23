@@ -32,6 +32,12 @@ func run(user, pass string) error {
 	}
 	fmt.Println("logged in")
 
+  mb, err := client.Examine("INBOX")
+  if err != nil {
+    return err
+  }
+  fmt.Printf("%+v\n", *mb)
+
 	if err := client.Logout(); err != nil {
 		return err
 	}
