@@ -1,6 +1,9 @@
 package imap
 
-import "testing"
+import( 
+  "testing"
+  "slices"
+)
 
 func TestParseTagged(t *testing.T){
   tests := []struct {
@@ -22,6 +25,33 @@ func TestParseTagged(t *testing.T){
       }
     })
   }
+}
+
+func TestParseSearch(t *testing.T) {
+	tests := []struct {
+		name     string
+		untagged []string
+		want     []uint32
+		wantErr  bool
+	}{
+		{"several results", []string{"* SEARCH 4 9 12"}, []uint32{4, 9, 12}, false},
+		{"no results", []string{"* SEARCH"}, nil, false},
+		{"unrelated lines ignored", []string{"* 3 EXISTS", "* SEARCH 7"}, []uint32{7}, false},
+		{"several SEARCH lines", []string{"* SEARCH 1 2", "* SEARCH 3"}, []uint32{1, 2, 3}, false},
+		{"not a number", []string{"* SEARCH 4 x"}, nil, true},
+		{"negative number", []string{"* SEARCH -1"}, nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseSearch(&Response{Untagged: tt.untagged})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
 }
 
 func TestParseMailbox(t *testing.T){
