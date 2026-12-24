@@ -16,10 +16,16 @@ type Mailbox struct {
 	ReadOnly    bool
 }
 
+// Server responses that start with "*"
+type Untagged struct {
+	Line     string   //text, with each literal placed by its {n} marker
+	Literals [][]byte //literal payloads, in order of appearance
+}
+
 // Result of a command that completed with OK
 type Response struct {
-	Untagged []string //untagged lines ("* ...")
-	Text     string   //text after "OK" on tagged line
+	Untagged []Untagged //untagged lines ("* ...")
+	Text     string     //text after "OK" on tagged line
 }
 
 // Builds a Mailbox from the response to EXAMINE/SELECT
@@ -29,7 +35,8 @@ func parseMailbox(name string, resp *Response) (*Mailbox, error) {
 		ReadOnly: strings.HasPrefix(resp.Text, "[READ-ONLY]"),
 	}
 
-	for _, line := range resp.Untagged {
+	for _, u := range resp.Untagged {
+		line := u.Line
 		body := strings.TrimPrefix(line, "* ")
 		fields := strings.Fields(body)
 
@@ -69,23 +76,24 @@ func parseMailbox(name string, resp *Response) (*Mailbox, error) {
 	return mb, nil
 }
 
-//Colletcs the numbers from all "* SEARCH ..." lines
-func parseSearch(resp *Response) ([]uint32, error){
-  var uids []uint32
-  for _, line := range resp.Untagged {
-    fields := strings.Fields(strings.TrimPrefix(line, "* "))
-    if len(fields) == 0 || !strings.EqualFold(fields[0], "SEARCH") {
-      continue
-    }
-    for _, f := range fields[1:] {
-      n, err := parseUint32(f)
-      if err != nil {
-        return nil, fmt.Errorf("imap: bad SEARCH result %q in %q: %w", f, line, err)
-      }
-      uids = append(uids, n)
-    }
-  }
-  return uids, nil
+// Colletcs the numbers from all "* SEARCH ..." lines
+func parseSearch(resp *Response) ([]uint32, error) {
+	var uids []uint32
+	for _, u := range resp.Untagged {
+		line := u.Line
+		fields := strings.Fields(strings.TrimPrefix(line, "* "))
+		if len(fields) == 0 || !strings.EqualFold(fields[0], "SEARCH") {
+			continue
+		}
+		for _, f := range fields[1:] {
+			n, err := parseUint32(f)
+			if err != nil {
+				return nil, fmt.Errorf("imap: bad SEARCH result %q in %q: %w", f, line, err)
+			}
+			uids = append(uids, n)
+		}
+	}
+	return uids, nil
 }
 
 // Checks the tags, if it completes returns status and text

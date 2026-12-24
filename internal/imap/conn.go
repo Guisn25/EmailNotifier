@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"time"
@@ -14,6 +15,9 @@ import (
 const (
 	dialTimeout = 10 * time.Second
 	maxLineLen  = 64 * 1024
+
+	maxLiteralLen = 16 * 1024 * 1024
+	maxLiterals   = 1024
 )
 
 // TLS connection that read IMAP lines
@@ -63,7 +67,76 @@ func (c *Conn) ReadLine() (string, error) {
 	return string(b[:len(b)-2]), nil
 }
 
+// Reads exactly n raw bytes
+func (c *Conn) ReadLiteral(n int) ([]byte, error) {
+	if n < 0 || n > maxLiteralLen {
+		return nil, fmt.Errorf("imap: literal size %d out of range", n)
+	}
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(c.r, buf); err != nil {
+		return nil, fmt.Errorf("imap: read literal: %w", err)
+	}
+	return buf, nil
+}
+
+// Read one server response line. Literal's payloads are removed from the text and returned in order
+func (c *Conn) ReadLogicalLine(b *budget) (string, [][]byte, error) {
+	line, err := c.ReadLine()
+	if err != nil {
+		return "", nil, err
+	}
+	if err := b.take(len(line)); err != nil {
+		return "", nil, err
+	}
+	if !strings.HasPrefix(line, "* ") {
+		return line, nil, nil
+	}
+
+	var text strings.Builder
+	var lits [][]byte
+	for {
+		text.WriteString(line)
+		n, ok := literalSize(line)
+		if !ok {
+			return text.String(), lits, nil
+		}
+		if len(lits) >= maxLiterals {
+			return "", nil, errors.New("imap: too many literals in one response")
+		}
+		if err := b.take(n); err != nil {
+			return "", nil, err
+		}
+		data, err := c.ReadLiteral(n)
+		if err != nil {
+			return "", nil, err
+		}
+		lits = append(lits, data)
+		if line, err = c.ReadLine(); err != nil {
+			return "", nil, err
+		}
+		if err := b.take(len(line)); err != nil {
+			return "", nil, err
+		}
+	}
+}
+
 // Closes connection
 func (c *Conn) Close() error {
 	return c.raw.Close()
+}
+
+// Reports wheter line ends with "{n}"
+func literalSize(line string) (int, bool) {
+	if !strings.HasSuffix(line, "}") {
+		return 0, false
+	}
+	i := strings.LastIndexByte(line, '{')
+	if i < 0 {
+		return 0, false
+	}
+	n, err := parseUint32(line[i+1 : len(line)-1])
+	if err != nil {
+		return 0, false
+	}
+	return int(n), true
 }

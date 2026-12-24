@@ -32,26 +32,37 @@ func run(user, pass string) error {
 	}
 	fmt.Println("logged in")
 
-  mb, err := client.Examine("INBOX")
-  if err != nil {
-    return err
-  }
-  fmt.Printf("%+v\n", *mb)
+	mb, err := client.Examine("INBOX")
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%+v\n", *mb)
 
-  uids, err := client.UIDSearch(imap.SearchCriteria{From: "freedcamp"})
-  if err != nil {
-    return err
-  }
-  fmt.Printf("freedcamp messages: %d\n", len(uids))
-  if n := len(uids); n>0 {
-    fmt.Println("latest UID:", uids[n-1])
-  }
+	uids, err := client.UIDSearch(imap.SearchCriteria{From: "freedcamp"})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("freedcamp messages: %d\n", len(uids))
+	if n := len(uids); n > 0 {
+		fmt.Println("latest UID:", uids[n-1])
+	}
 
-  fresh, err := client.UIDSearch(imap.SearchCriteria{MinUID: mb.UIDNext})
-  if err != nil {
-    return err
-  }
-  fmt.Println("messages newer than UIDNEXT:", len(fresh)) //expect 0
+	fresh, err := client.UIDSearch(imap.SearchCriteria{MinUID: mb.UIDNext})
+	if err != nil {
+		return err
+	}
+	fmt.Println("messages newer than UIDNEXT:", len(fresh)) //expect 0
+
+	if n := len(uids); n > 0 {
+		recent := uids[max(0, n-3):]
+		msgs, err := client.UIDFetchHeaders(recent)
+		if err != nil {
+			return err
+		}
+		for _, m := range msgs {
+			fmt.Printf("UID %d (seq %d): \n%q\n\n", m.UID, m.SeqNum, m.Header)
+		}
+	}
 
 	if err := client.Logout(); err != nil {
 		return err
