@@ -106,7 +106,7 @@ func TestReadLogicalLine(t *testing.T) {
 				server.Close() // lets the reader see EOF when data runs out
 			}()
 
-			line, lits, err := c.ReadLogicalLine(&budget{left: 1 << 20})
+			line, lits, err := c.ReadLogicalLine((&budget{left: 1 << 20}).take)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("expected an error, got %q", line)

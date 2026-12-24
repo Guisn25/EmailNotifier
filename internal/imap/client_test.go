@@ -15,7 +15,7 @@ func newTestClient(t *testing.T, serve func(r *bufio.Reader, w io.Writer)) *Clie
 	t.Helper()
 	conn, server := newTestConn(t)
 	go serve(bufio.NewReader(server), server)
-	return &Client{conn: conn}
+	return newClient(conn)
 }
 
 func TestExecute(t *testing.T) {
