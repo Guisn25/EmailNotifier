@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 type state int
@@ -19,6 +20,8 @@ const (
 )
 
 const defaultMaxResponse = 64 << 20 //64 MiB
+// budget for a line waiting with no commands
+const unsolicitedLimit = 1 << 20
 
 var stateNames = [...]string{"NotAuthenticated", "Authenticated", "Selected", "Logout"}
 
@@ -33,8 +36,21 @@ func (st state) String() string {
 type Client struct {
 	conn        *Conn
 	tags        tagGen
-	st          state
+	st          state //owned by the goroutine, untouchable by reader
 	maxResponse int
+
+	cmdMu sync.Mutex
+
+	mu  sync.Mutex //protects cur and err
+	cur *inflight  //command in wait
+	err error      //why the goroutine died
+}
+
+// Starts the reader goroutine for an already-connected conn
+func newClient(conn *Conn) *Client {
+	c := &Client{conn: conn}
+	go c.readLoop()
+	return c
 }
 
 // Describes a UID SEARCH query
@@ -48,6 +64,20 @@ type budget struct {
 	left int
 }
 
+// Handback from reader's goroutine's Execute call waiting for a command
+type result struct {
+	resp *Response
+	err  error
+}
+
+// Command currently in wait for response
+type inflight struct {
+	tag    string
+	resp   *Response
+	budget *budget
+	reply  chan result //capacity 1
+}
+
 // Connects to addr, reads greeting and returns Client
 func Dial(ctx context.Context, addr string) (*Client, error) {
 	conn, err := dial(ctx, addr)
@@ -57,13 +87,13 @@ func Dial(ctx context.Context, addr string) (*Client, error) {
 	greeting, err := conn.ReadLine()
 	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("imap: reading greeting: %w", err)
+		return nil, err
 	}
 	if !strings.HasPrefix(greeting, "* OK") {
 		conn.Close()
-		return nil, fmt.Errorf("imap: unexpected greeting: %q", greeting)
+		return nil, err
 	}
-	return &Client{conn: conn}, nil
+	return newClient(conn), nil
 }
 
 // Closes connection without goodbye
@@ -73,32 +103,39 @@ func (c *Client) Close() error {
 
 // Sends command and read line until tagged completion
 func (c *Client) Execute(command string) (*Response, error) {
-	tag := c.tags.Next()
-	b := &budget{left: c.responseLimit()}
-	if err := c.conn.WriteLine(tag + " " + command); err != nil {
-		return nil, err
+	if strings.ContainsAny(command, "\r\n") {
+		return nil, errors.New("imap: command contains CR or LF")
+	}
+	c.cmdMu.Lock()
+	defer c.cmdMu.Unlock()
+
+	cmd := &inflight{
+		tag:    c.tags.Next(),
+		resp:   &Response{},
+		budget: &budget{left: c.responseLimit()},
+		reply:  make(chan result, 1),
 	}
 
-	resp := &Response{}
-	for {
-		line, lits, err := c.conn.ReadLogicalLine(b)
-		if err != nil {
-			c.abort()
-			return nil, err
-		}
-		if status, text, ok := parseTagged(line, tag); ok {
-			if status != "OK" {
-				return nil, &CommandError{Status: status, Text: text}
-			}
-			resp.Text = text
-			return resp, nil
-		}
-		if strings.HasPrefix(line, "* ") {
-			resp.Untagged = append(resp.Untagged, Untagged{Line: line, Literals: lits})
-			continue
-		}
-		return nil, fmt.Errorf("imap: unexpected line from server: %q", line)
+	c.mu.Lock()
+	if c.err != nil {
+		err := c.err
+		c.mu.Unlock()
+		c.st = stateLogout
+		return nil, err
 	}
+	c.cur = cmd
+	c.mu.Unlock()
+
+	if err := c.conn.WriteLine(cmd.tag + " " + command); err != nil {
+		c.fail(err) // also delivers err to cmd.reply
+	}
+
+	res := <-cmd.reply
+	var ce *CommandError
+	if res.err != nil && !errors.As(res.err, &ce) {
+		c.st = stateLogout // transport or framing failure: the session is over
+	}
+	return res.resp, res.err
 }
 
 // Autheticates with LOGIN command(safe with TLS)
@@ -119,11 +156,11 @@ func (c *Client) Login(user, password string) error {
 func (c *Client) Logout() error {
 	c.st = stateLogout
 	_, err := c.Execute("LOGOUT")
-	closeErr := c.conn.Close()
+	c.conn.Close()
 	if err != nil {
 		return fmt.Errorf("imap: logout: %w", err)
 	}
-	return closeErr
+	return nil 
 }
 
 // Opens a mailbox as read-only
@@ -201,6 +238,70 @@ func (c *Client) UIDFetchHeaders(uids []uint32) ([]FetchedMessage, error) {
 	return parseFetchResponses(resp)
 }
 
+func (c *Client) readLoop() {
+	for {
+		own := &budget{left: unsolicitedLimit}
+		line, lits, err := c.conn.ReadLogicalLine(func(n int) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.cur != nil {
+				return c.cur.budget.take(n)
+			}
+			return own.take(n)
+		})
+		if err == nil {
+			err = c.dispatch(line, lits)
+		}
+		if err != nil {
+			c.fail(err)
+			return
+		}
+	}
+}
+
+// Routes one logical line from the server
+func (c *Client) dispatch(line string, lits [][]byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if strings.HasPrefix(line, "* ") {
+		if c.cur != nil {
+			c.cur.resp.Untagged = append(c.cur.resp.Untagged, Untagged{Line: line, Literals: lits})
+		}
+		return nil
+	}
+	if c.cur == nil {
+		return fmt.Errorf("imap: unexpected line from server: %q", line)
+	}
+	status, text, ok := parseTagged(line, c.cur.tag)
+	if !ok {
+		return fmt.Errorf("imap: unexpected line from server: %q", line)
+	}
+	if status == "OK" {
+		c.cur.resp.Text = text
+		c.cur.reply <- result{resp: c.cur.resp}
+	} else {
+		c.cur.reply <- result{err: &CommandError{Status: status, Text: text}}
+	}
+	c.cur = nil
+	return nil
+}
+
+// Wakes waiting commands, closes connects and records why it's unusable
+func (c *Client) fail(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil {
+		return
+	}
+	c.err = err
+	if c.cur != nil {
+		c.cur.reply <- result{err: err}
+		c.cur = nil
+	}
+	c.conn.Close()
+}
+
 // Render UIDs as IMAP sequence
 func uidSet(uids []uint32) string {
 	parts := make([]string, len(uids))
@@ -240,9 +341,4 @@ func (c *Client) responseLimit() int {
 		return c.maxResponse
 	}
 	return defaultMaxResponse
-}
-
-func (c *Client) abort() {
-	c.conn.Close()
-	c.st = stateLogout
 }

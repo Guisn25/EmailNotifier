@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,8 +23,10 @@ const (
 
 // TLS connection that read IMAP lines
 type Conn struct {
-	raw net.Conn      //write and closes
-	r   *bufio.Reader //read in lines
+	raw         net.Conn      //write and closes
+	r          *bufio.Reader //read in lines
+  closeOnce   sync.Once
+  closeErr    error
 }
 
 // Opens TLS connection to addr ("host:port")
@@ -80,12 +83,12 @@ func (c *Conn) ReadLiteral(n int) ([]byte, error) {
 }
 
 // Read one server response line. Literal's payloads are removed from the text and returned in order
-func (c *Conn) ReadLogicalLine(b *budget) (string, [][]byte, error) {
+func (c *Conn) ReadLogicalLine(charge func(n int) error) (string, [][]byte, error) {
 	line, err := c.ReadLine()
 	if err != nil {
 		return "", nil, err
 	}
-	if err := b.take(len(line)); err != nil {
+	if err := charge(len(line)); err != nil {
 		return "", nil, err
 	}
 	if !strings.HasPrefix(line, "* ") {
@@ -103,7 +106,7 @@ func (c *Conn) ReadLogicalLine(b *budget) (string, [][]byte, error) {
 		if len(lits) >= maxLiterals {
 			return "", nil, errors.New("imap: too many literals in one response")
 		}
-		if err := b.take(n); err != nil {
+		if err := charge(n); err != nil {
 			return "", nil, err
 		}
 		data, err := c.ReadLiteral(n)
@@ -114,7 +117,7 @@ func (c *Conn) ReadLogicalLine(b *budget) (string, [][]byte, error) {
 		if line, err = c.ReadLine(); err != nil {
 			return "", nil, err
 		}
-		if err := b.take(len(line)); err != nil {
+		if err := charge(len(line)); err != nil {
 			return "", nil, err
 		}
 	}
@@ -122,7 +125,8 @@ func (c *Conn) ReadLogicalLine(b *budget) (string, [][]byte, error) {
 
 // Closes connection
 func (c *Conn) Close() error {
-	return c.raw.Close()
+  c.closeOnce.Do(func() { c.closeErr = c.raw.Close() })
+	return c.closeErr
 }
 
 // Reports wheter line ends with "{n}"
