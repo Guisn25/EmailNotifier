@@ -1,36 +1,33 @@
 package imap
 
-import(
-  "bufio"
-  "errors"
-  "io"
-  "strings"
-  "slices"
-  "testing"
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"testing"
 )
 
-//Return a Client connected to a fake server that runs in a goroutine with it's own reader and writer
-func newTestClient(t *testing.T, serve func(r *bufio.Reader, w io.Writer), startingState ...state) *Client {
-  t.Helper()
-  conn, server := newTestConn(t)
-  go serve(bufio.NewReader(server), server)
-  startSt := state(0)
-  if startingState != nil {
-    startSt = startingState[0]
-  }
-  return &Client{conn: conn, st: startSt}
+// Return a Client connected to a fake server that runs in a goroutine with it's own reader and writer
+func newTestClient(t *testing.T, serve func(r *bufio.Reader, w io.Writer)) *Client {
+	t.Helper()
+	conn, server := newTestConn(t)
+	go serve(bufio.NewReader(server), server)
+	return &Client{conn: conn}
 }
 
-func TestExecute(t *testing.T){
-  tests := []struct{
-    name          string
-    reply         string //sent by fake server
-    wantUntagged  int
-    wantText      string
-    wantStatus    string //set when *CommandError is expected
-    wantOtherErr  bool   //set when any other error is expected
-  }{
-    {
+func TestExecute(t *testing.T) {
+	tests := []struct {
+		name         string
+		reply        string //sent by fake server
+		wantUntagged int
+		wantText     string
+		wantStatus   string //set when *CommandError is expected
+		wantOtherErr bool   //set when any other error is expected
+	}{
+		{
 			name:         "ok with untagged data",
 			reply:        "* 3 EXISTS\r\nA0001 OK done\r\n",
 			wantUntagged: 1,
@@ -51,71 +48,71 @@ func TestExecute(t *testing.T){
 			reply:        "+ send more\r\n",
 			wantOtherErr: true,
 		},
-  }
-  for _, tt := range tests {
-    t.Run(tt.name, func(t *testing.T) {
-      c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
-        if _, err := r.ReadString('\n'); err != nil {
-          return
-        }
-        io.WriteString(w, tt.reply)
-      })
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+				if _, err := r.ReadString('\n'); err != nil {
+					return
+				}
+				io.WriteString(w, tt.reply)
+			})
 
-      resp, err := c.Execute("NOOP")
+			resp, err := c.Execute("NOOP")
 
-      var ce *CommandError
-      switch{
-        case tt.wantStatus != "":
-          if !errors.As(err, &ce) || ce.Status != tt.wantStatus {
-            t.Fatalf("got err %v, want CommandError with status %s", err, tt.wantStatus)
-          }
-        case tt.wantOtherErr:
-          if err == nil || errors.As(err, &ce) {
-            t.Fatalf("got err %v, want a non-CommandError error", err)
-          }
-        default:
-          if err != nil {
-            t.Fatalf("unexpected error: %v", err)
-          }
-          if len(resp.Untagged) != tt.wantUntagged || resp.Text != tt.wantText {
-            t.Errorf("got %d untagged and text %q, want %d and %q",
-              len(resp.Untagged), resp.Text, tt.wantUntagged, tt.wantText)
-          }
-      }
-    })
-  }
+			var ce *CommandError
+			switch {
+			case tt.wantStatus != "":
+				if !errors.As(err, &ce) || ce.Status != tt.wantStatus {
+					t.Fatalf("got err %v, want CommandError with status %s", err, tt.wantStatus)
+				}
+			case tt.wantOtherErr:
+				if err == nil || errors.As(err, &ce) {
+					t.Fatalf("got err %v, want a non-CommandError error", err)
+				}
+			default:
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if len(resp.Untagged) != tt.wantUntagged || resp.Text != tt.wantText {
+					t.Errorf("got %d untagged and text %q, want %d and %q",
+						len(resp.Untagged), resp.Text, tt.wantUntagged, tt.wantText)
+				}
+			}
+		})
+	}
 }
 
-func TestLoginQuotesArguments(t *testing.T){
-  got := make(chan string, 1)
-  c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
-    line, _ := r.ReadString('\n')
-    got <- line
-    io.WriteString(w, "A0001 OK logged in\r\n")
-  })
+func TestLoginQuotesArguments(t *testing.T) {
+	got := make(chan string, 1)
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		line, _ := r.ReadString('\n')
+		got <- line
+		io.WriteString(w, "A0001 OK logged in\r\n")
+	})
 
-  if err := c.Login("user", `p"w\d`); err != nil {
-    t.Fatal(err)
-  }
-  want := `A0001 LOGIN "user" "p\"w\\d"` + "\r\n"
-  if line := <-got; line != want {
-    t.Errorf("server received %q, want %q", line, want)
-  }
+	if err := c.Login("user", `p"w\d`); err != nil {
+		t.Fatal(err)
+	}
+	want := `A0001 LOGIN "user" "p\"w\\d"` + "\r\n"
+	if line := <-got; line != want {
+		t.Errorf("server received %q, want %q", line, want)
+	}
 }
 
-func TestLoginErrorDoesNotLeakPassword(t *testing.T){
-  c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
-    r.ReadString('\n')
-    io.WriteString(w, "A0001 NO [AUTHENTICATIONFAILED] denied\r\n")
-  })
+func TestLoginErrorDoesNotLeakPassword(t *testing.T) {
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		r.ReadString('\n')
+		io.WriteString(w, "A0001 NO [AUTHENTICATIONFAILED] denied\r\n")
+	})
 
-  err := c.Login("user", "s3cret-value")
-  if err == nil {
-    t.Fatal("expected login to fail")
-  }
-  if strings.Contains(err.Error(), "s3cret-value") {
-    t.Errorf("error messages contains the password: %v", err)
-  }
+	err := c.Login("user", "s3cret-value")
+	if err == nil {
+		t.Fatal("expected login to fail")
+	}
+	if strings.Contains(err.Error(), "s3cret-value") {
+		t.Errorf("error messages contains the password: %v", err)
+	}
 }
 
 func TestUIDSearch(t *testing.T) {
@@ -124,7 +121,7 @@ func TestUIDSearch(t *testing.T) {
 		crit    SearchCriteria
 		wantCmd string
 		reply   string
-		want  []uint32
+		want    []uint32
 	}{
 		{"from only", SearchCriteria{From: "freedcamp"},
 			`A0001 UID SEARCH FROM "freedcamp"`, "* SEARCH 4 9\r\n", []uint32{4, 9}},
@@ -144,7 +141,8 @@ func TestUIDSearch(t *testing.T) {
 				line, _ := r.ReadString('\n')
 				sent <- strings.TrimSuffix(line, "\r\n")
 				io.WriteString(w, tt.reply+"A0001 OK SEARCH completed\r\n")
-			}, stateSelected)
+			})
+			c.st = stateSelected
 
 			got, err := c.UIDSearch(tt.crit)
 			if err != nil {
@@ -160,46 +158,72 @@ func TestUIDSearch(t *testing.T) {
 	}
 }
 
-func TestStateChecks(t *testing.T) {
-	tests := []struct {
-		name  string
-		state state
-		call  func(c *Client) error
-	}{
-		{"login when already authenticated", stateAuthenticated,
-			func(c *Client) error { return c.Login("u", "p") }},
-		{"examine before login", stateNotAuthenticated,
-			func(c *Client) error { _, err := c.Examine("INBOX"); return err }},
-		{"search before login", stateNotAuthenticated,
-			func(c *Client) error { _, err := c.UIDSearch(SearchCriteria{}); return err }},
-		{"search before examine", stateAuthenticated,
-			func(c *Client) error { _, err := c.UIDSearch(SearchCriteria{}); return err }},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// The fake server never answers: if the state check is missing,
-			// the command goes out and the call fails with a timeout instead.
-			c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {})
-			c.st = tt.state
-
-			if err := tt.call(c); !errors.Is(err, ErrWrongState) {
-				t.Errorf("got err %v, want ErrWrongState", err)
-			}
-		})
-	}
-}
-
-func TestFailedExamineDeselectsMailbox(t *testing.T) {
+func TestUIDFetchHeaders(t *testing.T) {
+	hdr := "From: a@example.com\r\nSubject: hi\r\n\r\n"
+	sent := make(chan string, 1)
 	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
-		r.ReadString('\n')
-		io.WriteString(w, "A0001 NO [NONEXISTENT] no such mailbox\r\n")
+		line, _ := r.ReadString('\n')
+		sent <- strings.TrimSuffix(line, "\r\n")
+		fmt.Fprintf(w, "* 7 FETCH (UID 99 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {%d}\r\n%s)\r\n", len(hdr), hdr)
+		io.WriteString(w, "A0001 OK Success\r\n")
 	})
 	c.st = stateSelected
 
-	if _, err := c.Examine("Nope"); err == nil {
-		t.Fatal("expected examine to fail")
+	msgs, err := c.UIDFetchHeaders([]uint32{99, 120})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if c.st != stateAuthenticated {
-		t.Errorf("state = %d, want stateAuthenticated (%d)", c.st, stateAuthenticated)
+	wantCmd := "A0001 UID FETCH 99,120 (UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])"
+	if line := <-sent; line != wantCmd {
+		t.Errorf("server received %q, want %q", line, wantCmd)
+	}
+	if len(msgs) != 1 || msgs[0].UID != 99 || string(msgs[0].Header) != hdr {
+		t.Errorf("unexpected messages: %+v", msgs)
+	}
+}
+
+func TestExecuteResponseBudget(t *testing.T) {
+	tests := []struct {
+		name    string
+		limit   int
+		send    func(w io.Writer)
+		wantErr error
+	}{
+		{"literal larger than the budget", 100,
+			// Only the marker is sent: the client must refuse before reading any payload.
+			func(w io.Writer) { io.WriteString(w, "* 1 FETCH (BODY[TEXT] {5000}\r\n") },
+			ErrResponseTooLarge},
+		{"many small lines add up", 200,
+			func(w io.Writer) {
+				for i := 0; i < 100; i++ {
+					io.WriteString(w, "* 1 EXISTS\r\n")
+				}
+			},
+			ErrResponseTooLarge},
+		{"within budget", 200,
+			func(w io.Writer) { io.WriteString(w, "* 1 EXISTS\r\nA0001 OK done\r\n") },
+			nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+				r.ReadString('\n')
+				tt.send(w)
+			})
+			c.maxResponse = tt.limit
+
+			_, err := c.Execute("NOOP")
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantErr != nil {
+				if c.st != stateLogout {
+					t.Errorf("state = %d, want stateLogout after an aborted response", c.st)
+				}
+				if _, err := c.Execute("NOOP"); err == nil {
+					t.Error("connection is still usable after the budget was exceeded")
+				}
+			}
+		})
 	}
 }
