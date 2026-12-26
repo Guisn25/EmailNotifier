@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/Guisn25/EmailNotifier/internal/imap"
 )
@@ -21,7 +24,9 @@ func main() {
 	}
 }
 func run(user, pass string) error {
-	client, err := imap.Dial(context.Background(), "imap.gmail.com:993")
+  ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+  defer stop()
+	client, err := imap.Dial(ctx, "imap.gmail.com:993")
 	if err != nil {
 		return err
 	}
@@ -63,11 +68,17 @@ func run(user, pass string) error {
 			fmt.Printf("UID %d (seq %d): \n%q\n\n", m.UID, m.SeqNum, m.Header)
 		}
 	}
+  go func() {
+    for ev := range client.Events() {
+      fmt.Printf("event: %+v\n", ev)
+    }
+  }()
 
-	if err := client.Logout(); err != nil {
+  idleCtx, cancel := context.WithTimeout(ctx, 25*time.Minute)
+  defer cancel()
+	if err := client.Idle(idleCtx); err != nil {
 		return err
 	}
-	fmt.Println("logged out")
 
-	return nil
+	return client.Logout()
 }

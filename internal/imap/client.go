@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
 )
 
 type state int
@@ -23,6 +24,8 @@ const defaultMaxResponse = 64 << 20 //64 MiB
 // budget for a line waiting with no commands
 const unsolicitedLimit = 1 << 20
 
+const eventBuffer = 16
+
 var stateNames = [...]string{"NotAuthenticated", "Authenticated", "Selected", "Logout"}
 
 func (st state) String() string {
@@ -32,25 +35,53 @@ func (st state) String() string {
 	return stateNames[st]
 }
 
+func (k EventKind) String() string {
+  switch k {
+  case EventExists:
+    return "EXISTS"
+  case EventExpunge:
+    return "EXPUNGE"
+  case EventBye:
+    return "BYE"
+  default:
+    return "UNKNOWN"
+  }
+}
+
 // Speaks IMAP over Conn
 type Client struct {
-	conn        *Conn
+	conn       *Conn
 	tags        tagGen
 	st          state //owned by the goroutine, untouchable by reader
 	maxResponse int
 
-	cmdMu sync.Mutex
+  events chan Event //written only by the reade goroutine
 
-	mu  sync.Mutex //protects cur and err
-	cur *inflight  //command in wait
-	err error      //why the goroutine died
+  cmdMu       sync.Mutex
+
+	mu          sync.Mutex //protects cur and err
+	cur        *inflight  //command in wait
+	err         error      //why the goroutine died
 }
 
 // Starts the reader goroutine for an already-connected conn
 func newClient(conn *Conn) *Client {
-	c := &Client{conn: conn}
+	c := &Client{conn: conn, events: make(chan Event, eventBuffer)}
 	go c.readLoop()
 	return c
+}
+
+//Returns the channel of unoslicited erver notifications
+func (c *Client) Events() <-chan Event {
+  return c.events
+}
+
+//Hands sv to the consumer without ever blocking the reader
+func (c *Client) publish(ev Event) {
+  select {
+  case c.events <- ev:
+  default:
+  }
 }
 
 // Describes a UID SEARCH query
@@ -67,15 +98,25 @@ type budget struct {
 // Handback from reader's goroutine's Execute call waiting for a command
 type result struct {
 	resp *Response
-	err  error
+	err   error
 }
 
 // Command currently in wait for response
 type inflight struct {
-	tag    string
-	resp   *Response
-	budget *budget
+	tag         string
+	resp       *Response
+	budget     *budget
 	reply  chan result //capacity 1
+  cont   chan struct{}
+}
+
+// Noop asks the server to report any pending changes.
+func (c *Client) Noop() error {
+	if err := c.requireState(stateNotAuthenticated, stateAuthenticated, stateSelected); err != nil {
+		return fmt.Errorf("imap: noop: %w", err)
+	}
+	_, err := c.Execute("NOOP")
+	return err
 }
 
 // Connects to addr, reads greeting and returns Client
@@ -108,34 +149,43 @@ func (c *Client) Execute(command string) (*Response, error) {
 	}
 	c.cmdMu.Lock()
 	defer c.cmdMu.Unlock()
+  
+  cmd, err := c.begin(command, false)
+  if err != nil {
+    return nil, err
+  }
+	return c.settle(<-cmd.reply)
+}
 
-	cmd := &inflight{
-		tag:    c.tags.Next(),
-		resp:   &Response{},
-		budget: &budget{left: c.responseLimit()},
-		reply:  make(chan result, 1),
-	}
+//Puts session in IDLE and blocks until ctx is done. A clean exit can be checked by ctx.Err()
+func (c *Client) Idle(ctx context.Context) error {
+  if err := c.requireState(stateSelected); err != nil {
+    return fmt.Errorf("imap: idle: %w", err)
+  }
+  c.cmdMu.Lock()
+  defer c.cmdMu.Unlock()
 
-	c.mu.Lock()
-	if c.err != nil {
-		err := c.err
-		c.mu.Unlock()
-		c.st = stateLogout
-		return nil, err
-	}
-	c.cur = cmd
-	c.mu.Unlock()
-
-	if err := c.conn.WriteLine(cmd.tag + " " + command); err != nil {
-		c.fail(err) // also delivers err to cmd.reply
-	}
-
-	res := <-cmd.reply
-	var ce *CommandError
-	if res.err != nil && !errors.As(res.err, &ce) {
-		c.st = stateLogout // transport or framing failure: the session is over
-	}
-	return res.resp, res.err
+  cmd, err := c.begin("IDLE", true)
+  if err != nil {
+    return fmt.Errorf("imap: idle: %w", err)
+  }
+  //Wait for "+ idling", for the server to refuse or the connection to fail
+  select{
+  case <-cmd.cont:
+  case res := <-cmd.reply:
+    return c.IdleResult(res)
+  }
+  //Idle until it's cancelled or the command ends itself
+  select{
+  case <-ctx.Done():
+  case res := <-cmd.reply:
+    return c.IdleResult(res)
+  }
+  //Leave Idle
+  if err := c.conn.WriteLine("DONE"); err != nil {
+    c.fail(err)
+  }
+  return c.IdleResult(<-cmd.reply)
 }
 
 // Autheticates with LOGIN command(safe with TLS)
@@ -177,6 +227,43 @@ func (c *Client) Examine(name string) (*Mailbox, error) {
 	}
 	c.st = stateSelected
 	return parseMailbox(name, resp)
+}
+
+//Register a command as the on in flight and sends it
+func (c *Client) begin(command string, idle bool) (*inflight, error){
+  cmd := &inflight{
+    tag:      c.tags.Next(),
+    resp:    &Response{},
+    budget:  &budget{left: c.responseLimit()},
+    reply:    make(chan result, 1),
+  }
+  if idle {
+    cmd.cont = make(chan struct{}, 1)
+  }
+
+  c.mu.Lock()
+  if c.err != nil {
+    err := c.err
+    c.mu.Unlock()
+    c.st = stateLogout
+    return nil, err
+  }
+  c.cur = cmd
+  c.mu.Unlock()
+
+  if err := c.conn.WriteLine(cmd.tag + " " + command); err != nil {
+    c.fail(err)
+  }
+  return cmd, nil
+}
+
+//Converts a command's result into return values, ending the session
+func (c *Client) settle(res result) (*Response, error){
+  var ce *CommandError
+  if res.err != nil && !errors.As(res.err, &ce) {
+    c.st = stateLogout
+  }
+  return res.resp, res.err
 }
 
 // Renders the criteria as IMAP search keys
@@ -238,7 +325,15 @@ func (c *Client) UIDFetchHeaders(uids []uint32) ([]FetchedMessage, error) {
 	return parseFetchResponses(resp)
 }
 
+func (c *Client) IdleResult(res result) error {
+  if _, err := c.settle(res); err != nil {
+    return fmt.Errorf("imap: idle: %w", err)
+  }
+  return nil
+}
+
 func (c *Client) readLoop() {
+  defer close(c.events)
 	for {
 		own := &budget{left: unsolicitedLimit}
 		line, lits, err := c.conn.ReadLogicalLine(func(n int) error {
@@ -265,11 +360,24 @@ func (c *Client) dispatch(line string, lits [][]byte) error {
 	defer c.mu.Unlock()
 
 	if strings.HasPrefix(line, "* ") {
-		if c.cur != nil {
+    if ev, ok := parseEvent(line); ok {
+      c.publish(ev)
+    }
+		if c.cur != nil && c.cur.cont == nil {
 			c.cur.resp.Untagged = append(c.cur.resp.Untagged, Untagged{Line: line, Literals: lits})
 		}
 		return nil
 	}
+  if line == "+" || strings.HasPrefix(line, "+ ") {
+    if c.cur == nil || c.cur.cont == nil {
+      return fmt.Errorf("imap: unexpected continuation request from server: %q", line)
+    }
+    select{
+    case c.cur.cont <- struct{}{}:
+    default:
+    }
+    return nil
+  }
 	if c.cur == nil {
 		return fmt.Errorf("imap: unexpected line from server: %q", line)
 	}
