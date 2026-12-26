@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+  "os"
 	"slices"
 	"strings"
   "time"
@@ -457,5 +458,59 @@ func TestIdleServerHangsUp(t *testing.T) {
 	}
 	if c.st != stateLogout {
 		t.Errorf("state = %d, want stateLogout", c.st)
+	}
+}
+
+func TestExecuteTimesOut(t *testing.T) {
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		r.ReadString('\n') // reads the command and never answers
+	})
+	c.cmdTimeout = 100 * time.Millisecond
+
+	start := time.Now()
+	_, err := c.Execute("NOOP")
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("err = %v, want a deadline error", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("took %v to give up, want about the configured timeout", elapsed)
+	}
+	if c.st != stateLogout {
+		t.Errorf("state = %d, want stateLogout", c.st)
+	}
+}
+
+func TestIdleSurvivesQuietPeriod(t *testing.T) {
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		r.ReadString('\n') // IDLE
+		io.WriteString(w, "+ idling\r\n")
+		r.ReadString('\n') // DONE
+		io.WriteString(w, "A0001 OK done\r\n")
+	})
+	c.st = stateSelected
+	c.cmdTimeout = 100 * time.Millisecond
+
+	// The idle period is four times longer than the command timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	if err := c.Idle(ctx); err != nil {
+		t.Fatalf("a quiet IDLE must not time out, got %v", err)
+	}
+}
+
+func TestIdleDoneNotAnswered(t *testing.T) {
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		r.ReadString('\n') // IDLE
+		io.WriteString(w, "+ idling\r\n")
+		r.ReadString('\n') // DONE, and then silence
+	})
+	c.st = stateSelected
+	c.cmdTimeout = 100 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	err := c.Idle(ctx)
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("err = %v, want a deadline error", err)
 	}
 }
