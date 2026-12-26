@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-
+	"time"
 )
 
 type state int
@@ -19,7 +19,7 @@ const (
 	stateSelected
 	stateLogout
 )
-
+const defaultCommandTimeout = 30 * time.Second
 const defaultMaxResponse = 64 << 20 //64 MiB
 // budget for a line waiting with no commands
 const unsolicitedLimit = 1 << 20
@@ -60,8 +60,10 @@ type Client struct {
   cmdMu       sync.Mutex
 
 	mu          sync.Mutex //protects cur and err
-	cur        *inflight  //command in wait
+	cur        *inflight   //command in wait
 	err         error      //why the goroutine died
+
+  cmdTimeout  time.Duration
 }
 
 // Starts the reader goroutine for an already-connected conn
@@ -125,7 +127,9 @@ func Dial(ctx context.Context, addr string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+  conn.SetReadTimeout(dialTimeout)
 	greeting, err := conn.ReadLine()
+  conn.SetReadTimeout(0)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -182,6 +186,11 @@ func (c *Client) Idle(ctx context.Context) error {
     return c.IdleResult(res)
   }
   //Leave Idle
+  c.mu.Lock()
+  if c.cur == cmd {
+    c.armLocked()
+  }
+  c.mu.Unlock()
   if err := c.conn.WriteLine("DONE"); err != nil {
     c.fail(err)
   }
@@ -249,6 +258,7 @@ func (c *Client) begin(command string, idle bool) (*inflight, error){
     return nil, err
   }
   c.cur = cmd
+  c.armLocked()
   c.mu.Unlock()
 
   if err := c.conn.WriteLine(cmd.tag + " " + command); err != nil {
@@ -372,6 +382,7 @@ func (c *Client) dispatch(line string, lits [][]byte) error {
     if c.cur == nil || c.cur.cont == nil {
       return fmt.Errorf("imap: unexpected continuation request from server: %q", line)
     }
+    c.disarmLocked()
     select{
     case c.cur.cont <- struct{}{}:
     default:
@@ -385,6 +396,7 @@ func (c *Client) dispatch(line string, lits [][]byte) error {
 	if !ok {
 		return fmt.Errorf("imap: unexpected line from server: %q", line)
 	}
+  c.disarmLocked()
 	if status == "OK" {
 		c.cur.resp.Text = text
 		c.cur.reply <- result{resp: c.cur.resp}
@@ -450,3 +462,13 @@ func (c *Client) responseLimit() int {
 	}
 	return defaultMaxResponse
 }
+
+func (c *Client) commandTimeout() time.Duration {
+  if c.cmdTimeout > 0 {
+    return c.cmdTimeout
+  }
+  return defaultCommandTimeout
+}
+
+func (c *Client) armLocked()    { c.conn.SetReadTimeout(c.commandTimeout()) }
+func (c *Client) disarmLocked() { c.conn.SetReadTimeout(0) }

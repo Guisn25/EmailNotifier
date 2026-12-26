@@ -74,7 +74,7 @@ func run(user, pass string) error {
     }
   }()
 
-  idleCtx, cancel := context.WithTimeout(ctx, 25*time.Minute)
+  idleCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
   defer cancel()
 	if err := client.Idle(idleCtx); err != nil {
 		return err

@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+const writeTimeout = 10 * time.Second
+
 const (
 	dialTimeout = 10 * time.Second
 	maxLineLen  = 64 * 1024
@@ -32,7 +34,7 @@ type Conn struct {
 // Opens TLS connection to addr ("host:port")
 func dial(ctx context.Context, addr string) (*Conn, error) {
 	d := &tls.Dialer{
-		NetDialer: &net.Dialer{Timeout: dialTimeout},
+		NetDialer: &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second},
 	}
 	nc, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -49,6 +51,7 @@ func (c *Conn) WriteLine(line string) error {
 	if strings.ContainsAny(line, "\r\n") {
 		return errors.New("imap: line contains CR or LF")
 	}
+  c.raw.SetWriteDeadline(time.Now().Add(writeTimeout))
 	if _, err := c.raw.Write([]byte(line + "\r\n")); err != nil {
 		return fmt.Errorf("imap: write: %w", err)
 	}
@@ -121,6 +124,13 @@ func (c *Conn) ReadLogicalLine(charge func(n int) error) (string, [][]byte, erro
 			return "", nil, err
 		}
 	}
+}
+
+func (c *Conn) SetReadTimeout(d time.Duration) error {
+  if d <= 0 {
+    return c.raw.SetReadDeadline(time.Time{})
+  }
+  return c.raw.SetReadDeadline(time.Now().Add(d))
 }
 
 // Closes connection
