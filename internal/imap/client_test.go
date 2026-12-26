@@ -7,6 +7,8 @@ import (
 	"io"
 	"slices"
 	"strings"
+  "time"
+  "context"
 	"testing"
 )
 
@@ -182,6 +184,54 @@ func TestUIDFetchHeaders(t *testing.T) {
 	}
 }
 
+func TestStateChecks(t *testing.T) {
+	tests := []struct {
+		name  string
+		state state
+		call  func(c *Client) error
+	}{
+		{"login when already authenticated", stateAuthenticated,
+			func(c *Client) error { return c.Login("u", "p") }},
+		{"examine before login", stateNotAuthenticated,
+			func(c *Client) error { _, err := c.Examine("INBOX"); return err }},
+		{"search before login", stateNotAuthenticated,
+			func(c *Client) error { _, err := c.UIDSearch(SearchCriteria{}); return err }},
+		{"search before examine", stateAuthenticated,
+			func(c *Client) error { _, err := c.UIDSearch(SearchCriteria{}); return err }},
+    {"fetch before examine", stateAuthenticated,
+      func(c *Client) error { _, err := c.UIDFetchHeaders([]uint32{1}); return err }},
+    {"idle before examine", stateAuthenticated, 
+      func(c *Client) error { return c.Idle(context.Background()) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The fake server never answers: if the state check is missing,
+			// the command goes out and the call fails with a timeout instead.
+			c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {})
+			c.st = tt.state
+
+			if err := tt.call(c); !errors.Is(err, ErrWrongState) {
+				t.Errorf("got err %v, want ErrWrongState", err)
+			}
+		})
+	}
+}
+
+func TestFailedExamineDeselectsMailbox(t *testing.T) {
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		r.ReadString('\n')
+		io.WriteString(w, "A0001 NO [NONEXISTENT] no such mailbox\r\n")
+	})
+	c.st = stateSelected
+
+	if _, err := c.Examine("Nope"); err == nil {
+		t.Fatal("expected examine to fail")
+	}
+	if c.st != stateAuthenticated {
+		t.Errorf("state = %d, want stateAuthenticated (%d)", c.st, stateAuthenticated)
+	}
+}
+
 func TestExecuteResponseBudget(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -225,5 +275,187 @@ func TestExecuteResponseBudget(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUnsolicitedEvents(t *testing.T) {
+  c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+    io.WriteString(w, "* 5 EXISTS\r\n* 2 EXPUNGE\r\n* 9 FETCH (FLAGS (\\Seen))\r\n* BYE shutting down\r\n")
+  })
+  want := []Event{
+    {Kind: EventExists, N: 5},
+    {Kind: EventExpunge, N: 2},
+    {Kind: EventBye, Text: "shutting down"},
+  }
+  for i, exp := range want {
+    select {
+    case got := <-c.Events():
+      if got != exp {
+        t.Errorf("event %d = %+v, want %+v", i, got, exp)
+      }
+    case <-time.After(2*time.Second):
+      t.Fatalf("event %d: timed out", i)
+    }
+  }
+}
+
+func TestEventDuringCommandIsPublishedAndKept(t *testing.T) {
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		r.ReadString('\n')
+		io.WriteString(w, "* 7 EXISTS\r\nA0001 OK done\r\n")
+	})
+	resp, err := c.Execute("NOOP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Untagged) != 1 {
+		t.Errorf("response kept %d untagged lines, want 1", len(resp.Untagged))
+	}
+	select {
+	case ev := <-c.Events():
+		if ev != (Event{Kind: EventExists, N: 7}) {
+			t.Errorf("event = %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no event published for an EXISTS received during a command")
+	}
+}
+
+func TestSlowConsumerDoesNotBlockReader(t *testing.T) {
+	flood := strings.Repeat("* 1 EXISTS\r\n", 10*eventBuffer)
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		io.WriteString(w, flood) // nobody is reading Events()
+		r.ReadString('\n')
+		io.WriteString(w, "A0001 OK done\r\n")
+	})
+	if _, err := c.Execute("NOOP"); err != nil {
+		t.Fatalf("Execute failed (reader blocked on the events channel?): %v", err)
+	}
+}
+
+func TestEventsClosedWhenReaderStops(t *testing.T) {
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		w.(io.Closer).Close() // the server hangs up
+	})
+	select {
+	case _, ok := <-c.Events():
+		if ok {
+			t.Error("got an event, want a closed channel")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("events channel was not closed")
+	}
+}
+
+func TestExecuteWhenServerHangsUp(t *testing.T) {
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		r.ReadString('\n')    // the server reads the command...
+		w.(io.Closer).Close() // ...and hangs up without replying
+	})
+
+	_, err1 := c.Execute("NOOP")
+	if err1 == nil {
+		t.Fatal("first Execute: expected an error, got nil")
+	}
+	if !errors.Is(err1, io.EOF) {
+		t.Errorf("first Execute: err = %v, want it to wrap io.EOF", err1)
+	}
+	if c.st != stateLogout {
+		t.Errorf("state = %d, want stateLogout", c.st)
+	}
+
+	_, err2 := c.Execute("NOOP")
+	if err2 != err1 {
+		t.Errorf("second Execute: err = %v, want the identical stored error %v", err2, err1)
+	}
+
+	select {
+	case _, ok := <-c.Events():
+		if ok {
+			t.Error("got an event, want a closed channel")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("events channel was not closed")
+	}
+}
+
+func TestIdle(t *testing.T) {
+	got := make(chan string, 2)
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		line, _ := r.ReadString('\n') // IDLE
+		got <- line
+		io.WriteString(w, "+ idling\r\n* 5 EXISTS\r\n")
+		line, _ = r.ReadString('\n') // DONE, sent after the client cancels
+		got <- line
+		io.WriteString(w, "A0001 OK IDLE terminated\r\n")
+	})
+	c.st = stateSelected
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- c.Idle(ctx) }()
+
+	select {
+	case ev := <-c.Events():
+		if ev != (Event{Kind: EventExists, N: 5}) {
+			t.Errorf("event = %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no event received while idling")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Idle returned %v, want nil after a clean exit", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Idle did not return after cancel")
+	}
+
+	if line := <-got; line != "A0001 IDLE\r\n" {
+		t.Errorf("first line = %q", line)
+	}
+	if line := <-got; line != "DONE\r\n" {
+		t.Errorf("second line = %q, want the untagged DONE", line)
+	}
+	if c.st != stateSelected {
+		t.Errorf("state = %d, want stateSelected", c.st)
+	}
+}
+
+func TestIdleRefused(t *testing.T) {
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		r.ReadString('\n')
+		io.WriteString(w, "A0001 NO [CANNOT] IDLE not allowed\r\n")
+	})
+	c.st = stateSelected
+
+	err := c.Idle(context.Background())
+	var ce *CommandError
+	if !errors.As(err, &ce) || ce.Status != "NO" {
+		t.Fatalf("err = %v, want a CommandError with status NO", err)
+	}
+	if c.st != stateSelected {
+		t.Errorf("state = %d: a refused IDLE must not end the session", c.st)
+	}
+}
+
+func TestIdleServerHangsUp(t *testing.T) {
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		r.ReadString('\n')
+		io.WriteString(w, "+ idling\r\n* BYE going away\r\n")
+		w.(io.Closer).Close()
+	})
+	c.st = stateSelected
+
+	err := c.Idle(context.Background()) // never cancelled: it must end by itself
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("err = %v, want it to wrap io.EOF (not a deadline timeout)", err)
+	}
+	if c.st != stateLogout {
+		t.Errorf("state = %d, want stateLogout", c.st)
 	}
 }
