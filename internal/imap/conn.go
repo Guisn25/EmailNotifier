@@ -25,10 +25,10 @@ const (
 
 // TLS connection that read IMAP lines
 type Conn struct {
-	raw         net.Conn      //write and closes
-	r          *bufio.Reader //read in lines
-  closeOnce   sync.Once
-  closeErr    error
+	raw       net.Conn      //write and closes
+	r         *bufio.Reader //read in lines
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // Opens TLS connection to addr ("host:port")
@@ -51,7 +51,7 @@ func (c *Conn) WriteLine(line string) error {
 	if strings.ContainsAny(line, "\r\n") {
 		return errors.New("imap: line contains CR or LF")
 	}
-  c.raw.SetWriteDeadline(time.Now().Add(writeTimeout))
+	c.raw.SetWriteDeadline(time.Now().Add(writeTimeout))
 	if _, err := c.raw.Write([]byte(line + "\r\n")); err != nil {
 		return fmt.Errorf("imap: write: %w", err)
 	}
@@ -127,15 +127,15 @@ func (c *Conn) ReadLogicalLine(charge func(n int) error) (string, [][]byte, erro
 }
 
 func (c *Conn) SetReadTimeout(d time.Duration) error {
-  if d <= 0 {
-    return c.raw.SetReadDeadline(time.Time{})
-  }
-  return c.raw.SetReadDeadline(time.Now().Add(d))
+	if d <= 0 {
+		return c.raw.SetReadDeadline(time.Time{})
+	}
+	return c.raw.SetReadDeadline(time.Now().Add(d))
 }
 
 // Closes connection
 func (c *Conn) Close() error {
-  c.closeOnce.Do(func() { c.closeErr = c.raw.Close() })
+	c.closeOnce.Do(func() { c.closeErr = c.raw.Close() })
 	return c.closeErr
 }
 
