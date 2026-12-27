@@ -13,12 +13,12 @@ func newTestConn(t *testing.T) (*Conn, net.Conn) {
 	t.Helper()
 	cl, sv := net.Pipe()
 	watchdog := time.AfterFunc(5*time.Second, func() {
-    cl.Close()
-    sv.Close()
-  })
+		cl.Close()
+		sv.Close()
+	})
 	t.Cleanup(func() {
 		watchdog.Stop()
-    cl.Close()
+		cl.Close()
 		sv.Close()
 	})
 	return &Conn{raw: cl, r: bufio.NewReaderSize(cl, maxLineLen)}, sv

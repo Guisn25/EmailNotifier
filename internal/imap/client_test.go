@@ -2,15 +2,15 @@ package imap
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
-  "os"
+	"os"
 	"slices"
 	"strings"
-  "time"
-  "context"
 	"testing"
+	"time"
 )
 
 // Return a Client connected to a fake server that runs in a goroutine with it's own reader and writer
@@ -199,10 +199,10 @@ func TestStateChecks(t *testing.T) {
 			func(c *Client) error { _, err := c.UIDSearch(SearchCriteria{}); return err }},
 		{"search before examine", stateAuthenticated,
 			func(c *Client) error { _, err := c.UIDSearch(SearchCriteria{}); return err }},
-    {"fetch before examine", stateAuthenticated,
-      func(c *Client) error { _, err := c.UIDFetchHeaders([]uint32{1}); return err }},
-    {"idle before examine", stateAuthenticated, 
-      func(c *Client) error { return c.Idle(context.Background()) }},
+		{"fetch before examine", stateAuthenticated,
+			func(c *Client) error { _, err := c.UIDFetchHeaders([]uint32{1}); return err }},
+		{"idle before examine", stateAuthenticated,
+			func(c *Client) error { return c.Idle(context.Background()) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -280,24 +280,24 @@ func TestExecuteResponseBudget(t *testing.T) {
 }
 
 func TestUnsolicitedEvents(t *testing.T) {
-  c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
-    io.WriteString(w, "* 5 EXISTS\r\n* 2 EXPUNGE\r\n* 9 FETCH (FLAGS (\\Seen))\r\n* BYE shutting down\r\n")
-  })
-  want := []Event{
-    {Kind: EventExists, N: 5},
-    {Kind: EventExpunge, N: 2},
-    {Kind: EventBye, Text: "shutting down"},
-  }
-  for i, exp := range want {
-    select {
-    case got := <-c.Events():
-      if got != exp {
-        t.Errorf("event %d = %+v, want %+v", i, got, exp)
-      }
-    case <-time.After(2*time.Second):
-      t.Fatalf("event %d: timed out", i)
-    }
-  }
+	c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+		io.WriteString(w, "* 5 EXISTS\r\n* 2 EXPUNGE\r\n* 9 FETCH (FLAGS (\\Seen))\r\n* BYE shutting down\r\n")
+	})
+	want := []Event{
+		{Kind: EventExists, N: 5},
+		{Kind: EventExpunge, N: 2},
+		{Kind: EventBye, Text: "shutting down"},
+	}
+	for i, exp := range want {
+		select {
+		case got := <-c.Events():
+			if got != exp {
+				t.Errorf("event %d = %+v, want %+v", i, got, exp)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("event %d: timed out", i)
+		}
+	}
 }
 
 func TestEventDuringCommandIsPublishedAndKept(t *testing.T) {
