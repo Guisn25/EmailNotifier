@@ -26,6 +26,8 @@ const unsolicitedLimit = 1 << 20
 
 const eventBuffer = 16
 
+const headerFields = "FROM SUBJECT DATE AUTHENTICATION-RESULTS X-MAILER"
+
 var stateNames = [...]string{"NotAuthenticated", "Authenticated", "Selected", "Logout"}
 
 func (st state) String() string {
@@ -327,7 +329,7 @@ func (c *Client) UIDFetchHeaders(uids []uint32) ([]FetchedMessage, error) {
 	if len(uids) == 0 {
 		return nil, nil
 	}
-	cmd := "UID FETCH " + uidSet(uids) + " (UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])"
+	cmd := "UID FETCH " + uidSet(uids) + " (UID BODY.PEEK[HEADER.FIELDS (" + headerFields + ")])"
 	resp, err := c.Execute(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("imap: uid fetch: %w", err)

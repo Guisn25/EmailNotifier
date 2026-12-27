@@ -10,7 +10,9 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Guisn25/EmailNotifier/internal/filter"
 	"github.com/Guisn25/EmailNotifier/internal/imap"
+	"github.com/Guisn25/EmailNotifier/internal/mail"
 	"github.com/Guisn25/EmailNotifier/internal/store"
 	"github.com/Guisn25/EmailNotifier/internal/watcher"
 )
@@ -49,7 +51,14 @@ func run(user, pass string) error {
 		Store:    store.NewFileStore(statePath),
 		StateKey: user + "/INBOX",
 		Handle: func(ctx context.Context, m watcher.Message) error {
-			fmt.Printf("new message, UID %d:\n%q\n\n", m.UID, m.Header)
+			h, err := mail.ParseHeaders(m.Header)
+			if err != nil {
+				return err
+			}
+			if !filter.SentBy(h, "freedcamp.com") {
+				return nil
+			}
+			fmt.Printf("Freedcamp message, UID %d: %q\n", m.UID, h.Get("Subject"))
 			return nil
 		},
 	})
