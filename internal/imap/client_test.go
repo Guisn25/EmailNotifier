@@ -176,7 +176,7 @@ func TestUIDFetchHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCmd := "A0001 UID FETCH 99,120 (UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])"
+	wantCmd := "A0001 UID FETCH 99,120 (UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE AUTHENTICATION-RESULTS X-MAILER)])"
 	if line := <-sent; line != wantCmd {
 		t.Errorf("server received %q, want %q", line, wantCmd)
 	}

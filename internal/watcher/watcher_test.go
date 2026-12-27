@@ -239,7 +239,7 @@ func TestReconnectsAfterSessionFailure(t *testing.T) {
 // Exercise 1: the server renumbered the mailbox (UIDVALIDITY changed), so the
 // saved position is meaningless and must not cause a flood of notifications.
 func TestUIDValidityChangeRestartsFromNow(t *testing.T) {
-	f := newFakeSession(3, 6, 1, 2, 3, 4, 5) // the server now reports UIDVALIDITY 3
+	f := newFakeSession(3, 6, 1, 2, 3, 4, 5)                               // the server now reports UIDVALIDITY 3
 	st := &memStore{st: store.State{Key: "k", UIDValidity: 2, LastUID: 1}} // saved under the old one
 	rec := &recorder{}
 	runUntilIdle(t, testConfig(f, st, rec.handle), f)
