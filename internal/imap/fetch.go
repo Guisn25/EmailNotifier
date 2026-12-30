@@ -11,6 +11,23 @@ type FetchedMessage struct {
 	SeqNum uint32
 	UID    uint32
 	Header []byte
+  Body   []byte
+}
+
+func readSeection(l *lexer) ([]byte, error) {
+  v, err := l.next()
+  if err != nil {
+    return nil, err
+  }
+  switch {
+  case v.kind == tokLiteral:
+    return v.data, nil
+  case v.kind == tokString:
+    return []byte(v.text), nil
+  case v.kind == tokAtom && strings.EqualFold(v.text, "NIL"):
+    return nil, nil
+  }
+  return nil, errors.New("unexpected value for a body section")
 }
 
 // Extracts FETCH data from the untagged responses. Ignores lines without a UID
@@ -78,24 +95,17 @@ func parseFetchItems(s string, lits [][]byte) (*FetchedMessage, error) {
 			msg.UID = n
 
 		case strings.HasPrefix(key, "BODY[HEADER"):
-			v, err := l.next()
-			if err != nil {
-				return nil, err
-			}
-			switch {
-			case v.kind == tokLiteral:
-				msg.Header = v.data
-			case v.kind == tokString:
-				msg.Header = []byte(v.text)
-			case v.kind == tokAtom && strings.EqualFold(v.text, "NIL"):
-				//No such section
-			default:
-				return nil, errors.New("unexpected value for header section")
-			}
-		default:
-			if err := l.skipValue(); err != nil {
-				return nil, err
-			}
+			if msg.Header, err = readSeection(l); err != nil {
+        return nil, err
+      }
+    case strings.HasPrefix(key, "BODY[]"):
+      if msg.Body, err = readSeection(l); err != nil {
+        return nil, err
+      }
+    default:
+      if err := l.skipValue(); err != nil {
+        return nil, err
+      }
 		}
 	}
 }

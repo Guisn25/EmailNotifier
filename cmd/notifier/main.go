@@ -58,7 +58,15 @@ func run(user, pass string) error {
 			if !filter.SentBy(h, "freedcamp.com") {
 				return nil
 			}
-			fmt.Printf("Freedcamp message, UID %d: %q\n", m.UID, h.Get("Subject"))
+      raw, err := m.FetchBody(2 << 20)
+      if err != nil {
+        return err
+      }
+      msg, err := mail.ParseMessage(raw)
+      if err != nil {
+        return err
+      }
+      fmt.Printf("Freedcamp: %q (text %d, html %d bytes)\n", msg.Headers.Get("Subject"), len(msg.Text), len(msg.HTML))
 			return nil
 		},
 	})

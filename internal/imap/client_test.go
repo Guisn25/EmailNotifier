@@ -199,8 +199,10 @@ func TestStateChecks(t *testing.T) {
 			func(c *Client) error { _, err := c.UIDSearch(SearchCriteria{}); return err }},
 		{"search before examine", stateAuthenticated,
 			func(c *Client) error { _, err := c.UIDSearch(SearchCriteria{}); return err }},
-		{"fetch before examine", stateAuthenticated,
+		{"fetch before examine(Headers)", stateAuthenticated,
 			func(c *Client) error { _, err := c.UIDFetchHeaders([]uint32{1}); return err }},
+		{"fetch before examine(Message)", stateAuthenticated,
+			func(c *Client) error { _, err := c.UIDFetchMessage(1, 100); return err }},
 		{"idle before examine", stateAuthenticated,
 			func(c *Client) error { return c.Idle(context.Background()) }},
 	}
@@ -512,5 +514,42 @@ func TestIdleDoneNotAnswered(t *testing.T) {
 	err := c.Idle(ctx)
 	if !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("err = %v, want a deadline error", err)
+	}
+}
+
+func TestUIDFetchMessage(t *testing.T) {
+	tests := []struct {
+		name    string
+		reply   string
+		want    string
+		wantErr error
+	}{
+		{"ok", "* 7 FETCH (UID 5 BODY[]<0> {5}\r\nhello)\r\n", "hello", nil},
+		{"exactly at the limit", "* 7 FETCH (UID 5 BODY[]<0> {8}\r\n12345678)\r\n", "12345678", nil},
+		{"one byte over the limit", "* 7 FETCH (UID 5 BODY[]<0> {9}\r\n123456789)\r\n", "", ErrMessageTooLarge},
+		{"no FETCH data at all", "", "", ErrNoSuchMessage},
+		{"reply is for another UID", "* 8 FETCH (UID 6 BODY[]<0> {5}\r\nhello)\r\n", "", ErrNoSuchMessage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sent := make(chan string, 1)
+			c := newTestClient(t, func(r *bufio.Reader, w io.Writer) {
+				line, _ := r.ReadString('\n')
+				sent <- strings.TrimSuffix(line, "\r\n")
+				io.WriteString(w, tt.reply+"A0001 OK done\r\n")
+			})
+			c.st = stateSelected
+
+			got, err := c.UIDFetchMessage(5, 8)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+			if string(got) != tt.want {
+				t.Errorf("body = %q, want %q", got, tt.want)
+			}
+			if line, want := <-sent, "A0001 UID FETCH 5 (UID BODY.PEEK[]<0.9>)"; line != want {
+				t.Errorf("server received %q, want %q", line, want)
+			}
+		})
 	}
 }

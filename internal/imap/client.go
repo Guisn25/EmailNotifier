@@ -344,6 +344,40 @@ func (c *Client) IdleResult(res result) error {
 	return nil
 }
 
+var (
+  ErrMessageTooLarge = errors.New("imap: message exxceeds the size limit")
+  ErrNoSuchMessage   = errors.New("imap: no such message")
+)
+
+//Downloads the complete message without marking it as read from the UID
+func (c *Client) UIDFetchMessage(uid uint32, maxSize int) ([]byte, error) {
+  if err := c.requireState(stateSelected); err != nil {
+    return  nil, fmt.Errorf("imap: uid fetch: %w", err)
+  }
+  if maxSize <= 0 || maxSize+1 > maxLiteralLen {
+    return nil, fmt.Errorf("imap: uid fetch: invalid size limit %d", maxSize)
+  }
+  cmd := fmt.Sprintf("UID FETCH %d (UID BODY.PEEK[]<0.%d>)", uid, maxSize+1)
+  resp, err := c.Execute(cmd)
+  if err != nil {
+    return nil, fmt.Errorf("imap: uid fetch: %w", err)
+  }
+  msgs, err := parseFetchResponses(resp)
+  if err != nil {
+    return nil, err
+  }
+  for _, m := range msgs {
+    if m.UID != uid || m.Body == nil {
+      continue
+    }
+    if len(m.Body) > maxSize {
+      return nil, ErrMessageTooLarge
+    }
+    return m.Body, nil
+  }
+  return nil, ErrNoSuchMessage
+}
+
 func (c *Client) readLoop() {
 	defer close(c.events)
 	for {

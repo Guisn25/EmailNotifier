@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+  "strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,7 +24,11 @@ type fakeSession struct {
 	msgs    map[uint32][]byte
 	events  chan imap.Event
 	onIdle  func(ctx context.Context) error // nil: block until ctx is done
+
+  fetchErr error
 }
+
+var _ Session = (*fakeSession)(nil)
 
 func newFakeSession(validity, uidNext uint32, uids ...uint32) *fakeSession {
 	f := &fakeSession{
@@ -66,6 +71,19 @@ func (f *fakeSession) UIDFetchHeaders(uids []uint32) ([]imap.FetchedMessage, err
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeSession) UIDFetchMessage(uid uint32, maxSize int) ([]byte, error) {
+  f.mu.Lock()
+  defer f.mu.Unlock()
+  if f.fetchErr != nil {
+    return nil, f.fetchErr
+  }
+  h, ok := f.msgs[uid]
+  if !ok {
+    return nil, imap.ErrNoSuchMessage
+  }
+  return append(slices.Clone(h), fmt.Sprintf("body of %d", uid)...), nil
 }
 
 func (f *fakeSession) Idle(ctx context.Context) error {
@@ -308,4 +326,61 @@ func TestEventWakesIdleAndTriggersCatchUp(t *testing.T) {
 	}
 	waitFor(t, "LastUID to be saved", func() bool { return st.get().LastUID == 6 })
 	stop()
+}
+
+func TestHandlerCanFetchBody(t *testing.T) {
+	f := newFakeSession(3, 3, 1, 2)
+	st := &memStore{st: store.State{Key: "k", UIDValidity: 3, LastUID: 0}}
+	var bodies []string // only the watcher goroutine writes; we read after Run has stopped
+	handle := func(ctx context.Context, m Message) error {
+		body, err := m.FetchBody(1 << 20)
+		if err != nil {
+			return err
+		}
+		bodies = append(bodies, string(body))
+		return nil
+	}
+	runUntilIdle(t, testConfig(f, st, handle), f)
+
+	if len(bodies) != 2 || !strings.HasSuffix(bodies[0], "body of 1") || !strings.HasSuffix(bodies[1], "body of 2") {
+		t.Errorf("bodies = %q", bodies)
+	}
+}
+
+func TestConnectionErrorWhileFetchingBodyIsRetriedAfterReconnect(t *testing.T) {
+	bad := newFakeSession(3, 3, 1, 2)
+	bad.fetchErr = errors.New("connection reset by peer")
+	good := newFakeSession(3, 3, 1, 2)
+	st := &memStore{st: store.State{Key: "k", UIDValidity: 3, LastUID: 0}}
+
+	var mu sync.Mutex
+	var done []uint32
+	handle := func(ctx context.Context, m Message) error {
+		if _, err := m.FetchBody(1 << 20); err != nil {
+			return err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		done = append(done, m.UID)
+		return nil
+	}
+
+	var connects atomic.Int32
+	cfg := testConfig(good, st, handle)
+	cfg.Connect = func(context.Context) (Session, error) {
+		if connects.Add(1) == 1 {
+			return bad, nil
+		}
+		return good, nil
+	}
+	runUntilIdle(t, cfg, good)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(done, []uint32{1, 2}) {
+		t.Errorf("handled %v after reconnecting, want [1 2]: messages were lost", done)
+	}
+	if got := st.get().LastUID; got != 2 {
+		t.Errorf("LastUID = %d, want 2", got)
+	}
 }
