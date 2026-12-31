@@ -39,6 +39,10 @@ type Message struct {
 	fetch func(maxSize int) ([]byte, error)
 }
 
+func NewMessage(uid uint32, header []byte, fetch func(maxSize int) ([]byte, error)) Message {
+	return Message{UID: uid, Header: header, fetch: fetch}
+}
+
 type Handler func(ctx context.Context, m Message) error
 
 type Config struct {

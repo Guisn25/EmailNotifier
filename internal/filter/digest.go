@@ -119,7 +119,7 @@ func tokenize(n *html.Node, depth int, out *[]token) error {
 			return nil
 		case "h3":
 			*out = append(*out, token{tokH3, textOf(n)})
-      return nil
+			return nil
 		case "img":
 			if alt := collapse(attr(n, "alt")); alt != "" {
 				*out = append(*out, token{tokImg, alt})
@@ -252,7 +252,7 @@ func assemble(toks []token) (*Digest, error) {
 			if !inItem {
 				continue
 			}
-			switch{
+			switch {
 			case label != "":
 				if item.Meta == nil {
 					item.Meta = map[string]string{}

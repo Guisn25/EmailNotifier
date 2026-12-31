@@ -12,7 +12,7 @@ import (
 
 	"github.com/Guisn25/EmailNotifier/internal/filter"
 	"github.com/Guisn25/EmailNotifier/internal/imap"
-	"github.com/Guisn25/EmailNotifier/internal/mail"
+	"github.com/Guisn25/EmailNotifier/internal/pipeline"
 	"github.com/Guisn25/EmailNotifier/internal/store"
 	"github.com/Guisn25/EmailNotifier/internal/watcher"
 )
@@ -36,6 +36,24 @@ func run(user, pass string) error {
 		return err
 	}
 
+	handle, err := pipeline.New(pipeline.Config{
+		TrustedDomains: []string{"freedcamp.com", "mail.freedcamp.com"},
+		Sink: func(ctx context.Context, n filter.Notification) error {
+			fmt.Printf("[%s] %q\n", n.Project, n.Title)
+			for _, l := range n.Lines {
+				fmt.Printf("    %q\n", l)
+			}
+			if n.Link != "" {
+				fmt.Printf("    link: %s\n", n.Link)
+			}
+      fmt.Println()
+			return nil
+		},
+	})
+	if err != nil {
+		return err
+	}
+
 	w, err := watcher.New(watcher.Config{
 		Connect: func(ctx context.Context) (watcher.Session, error) {
 			c, err := imap.Dial(ctx, "imap.gmail.com:993")
@@ -50,39 +68,7 @@ func run(user, pass string) error {
 		},
 		Store:    store.NewFileStore(statePath),
 		StateKey: user + "/INBOX",
-		Handle: func(ctx context.Context, m watcher.Message) error {
-			h, err := mail.ParseHeaders(m.Header)
-			if err != nil {
-				return err
-			}
-			if !filter.SentBy(h, "freedcamp.com") {
-				return nil
-			}
-			raw, err := m.FetchBody(2 << 20)
-			if err != nil {
-				return err
-			}
-			msg, err := mail.ParseMessage(raw)
-			if err != nil {
-				return err
-			}
-			fmt.Printf("Freedcamp: %q (text %d, html %d bytes)\n", msg.Headers.Get("Subject"), len(msg.Text), len(msg.HTML))
-      if msg.HTML != "" {
-        d, err := filter.ParseDigest(msg.HTML)
-        if err != nil {
-          return err
-        }
-        for _, p := range d.Projects {
-          events := 0
-          for _, it := range p.Items {
-            events += len(it.Events)
-          }
-          fmt.Printf(" project %q (id %s): %d items, %d events (added %d, updated %d, deleted %d)\n", p.Name, p.ID, len(p.Items), events, p.EventCount(filter.KindAdded), p.EventCount(filter.KindUpdated), p.EventCount(filter.KindDeleted))
-        }
-        fmt.Println()
-      }
-			return nil
-		},
+		Handle:   handle,
 	})
 	if err != nil {
 		return err
