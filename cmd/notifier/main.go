@@ -58,15 +58,29 @@ func run(user, pass string) error {
 			if !filter.SentBy(h, "freedcamp.com") {
 				return nil
 			}
-      raw, err := m.FetchBody(2 << 20)
-      if err != nil {
-        return err
+			raw, err := m.FetchBody(2 << 20)
+			if err != nil {
+				return err
+			}
+			msg, err := mail.ParseMessage(raw)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Freedcamp: %q (text %d, html %d bytes)\n", msg.Headers.Get("Subject"), len(msg.Text), len(msg.HTML))
+      if msg.HTML != "" {
+        d, err := filter.ParseDigest(msg.HTML)
+        if err != nil {
+          return err
+        }
+        for _, p := range d.Projects {
+          events := 0
+          for _, it := range p.Items {
+            events += len(it.Events)
+          }
+          fmt.Printf(" project %q (id %s): %d items, %d events (added %d, updated %d, deleted %d)\n", p.Name, p.ID, len(p.Items), events, p.EventCount(filter.KindAdded), p.EventCount(filter.KindUpdated), p.EventCount(filter.KindDeleted))
+        }
+        fmt.Println()
       }
-      msg, err := mail.ParseMessage(raw)
-      if err != nil {
-        return err
-      }
-      fmt.Printf("Freedcamp: %q (text %d, html %d bytes)\n", msg.Headers.Get("Subject"), len(msg.Text), len(msg.HTML))
 			return nil
 		},
 	})

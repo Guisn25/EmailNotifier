@@ -1,7 +1,7 @@
 package filter
 
-import( 
-  "strings"
+import (
+	"strings"
 )
 
 type Headers interface {

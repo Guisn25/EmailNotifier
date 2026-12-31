@@ -18,7 +18,7 @@ type Session interface {
 	Examine(name string) (*imap.Mailbox, error)
 	UIDSearch(crit imap.SearchCriteria) ([]uint32, error)
 	UIDFetchHeaders(uids []uint32) ([]imap.FetchedMessage, error)
-  UIDFetchMessage(uid uint32, maxSize int) ([]byte, error)
+	UIDFetchMessage(uid uint32, maxSize int) ([]byte, error)
 	Idle(ctx context.Context) error
 	Events() <-chan imap.Event
 	Logout() error
@@ -36,7 +36,7 @@ type Message struct {
 	UID    uint32
 	Header []byte
 
-  fetch func(maxSize int) ([]byte, error)
+	fetch func(maxSize int) ([]byte, error)
 }
 
 type Handler func(ctx context.Context, m Message) error
@@ -108,12 +108,13 @@ func (w *Watcher) Run(ctx context.Context) error {
 		}
 	}
 }
-//Downloads the raw message
+
+// Downloads the raw message
 func (m Message) FetchBody(maxSize int) ([]byte, error) {
-  if m.fetch == nil {
-    return nil, errors.New("watcher: message has no body source")
-  }
-  return m.fetch(maxSize)
+	if m.fetch == nil {
+		return nil, errors.New("watcher: message has no body source")
+	}
+	return m.fetch(maxSize)
 }
 
 // Runs one connection until it fails or ctx is cancelled
@@ -203,24 +204,24 @@ func (w *Watcher) catchUp(ctx context.Context, s Session, st *store.State) error
 				return err
 			}
 			if m, ok := byUID[uid]; ok {
-        var connErr error
-        msg := Message{
-          UID:    uid,
-          Header: m.Header,
-          fetch: func(maxSize int) ([]byte, error) {
-            body, err := s.UIDFetchMessage(uid, maxSize)
-            if isConnectionError(err) {
-              connErr = err
-            }
-            return body, err
-          },
-        }
+				var connErr error
+				msg := Message{
+					UID:    uid,
+					Header: m.Header,
+					fetch: func(maxSize int) ([]byte, error) {
+						body, err := s.UIDFetchMessage(uid, maxSize)
+						if isConnectionError(err) {
+							connErr = err
+						}
+						return body, err
+					},
+				}
 				if err := w.cfg.Handle(ctx, msg); err != nil {
 					w.cfg.Logger.Error("handler failed; skipping message", "uid", uid, "error", err)
 				}
-        if connErr != nil {
-          return connErr
-        }
+				if connErr != nil {
+					return connErr
+				}
 			}
 			st.LastUID = uid
 			if err := w.cfg.Store.Save(*st); err != nil {
@@ -231,15 +232,15 @@ func (w *Watcher) catchUp(ctx context.Context, s Session, st *store.State) error
 	return nil
 }
 
-//Reports if the connection failed or if the server just did not answer
+// Reports if the connection failed or if the server just did not answer
 func isConnectionError(err error) bool {
-  if err == nil {
-    return false
-  }
-  var ce *imap.CommandError
-  return !errors.As(err, &ce) &&
-    !errors.Is(err, imap.ErrMessageTooLarge) &&
-    !errors.Is(err, imap.ErrNoSuchMessage)
+	if err == nil {
+		return false
+	}
+	var ce *imap.CommandError
+	return !errors.As(err, &ce) &&
+		!errors.Is(err, imap.ErrMessageTooLarge) &&
+		!errors.Is(err, imap.ErrNoSuchMessage)
 }
 
 // idles until the cycle ends, ctx is cancelled or the server reports an event

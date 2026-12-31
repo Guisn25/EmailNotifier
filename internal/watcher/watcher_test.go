@@ -7,7 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
-  "strings"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,7 +25,7 @@ type fakeSession struct {
 	events  chan imap.Event
 	onIdle  func(ctx context.Context) error // nil: block until ctx is done
 
-  fetchErr error
+	fetchErr error
 }
 
 var _ Session = (*fakeSession)(nil)
@@ -74,16 +74,16 @@ func (f *fakeSession) UIDFetchHeaders(uids []uint32) ([]imap.FetchedMessage, err
 }
 
 func (f *fakeSession) UIDFetchMessage(uid uint32, maxSize int) ([]byte, error) {
-  f.mu.Lock()
-  defer f.mu.Unlock()
-  if f.fetchErr != nil {
-    return nil, f.fetchErr
-  }
-  h, ok := f.msgs[uid]
-  if !ok {
-    return nil, imap.ErrNoSuchMessage
-  }
-  return append(slices.Clone(h), fmt.Sprintf("body of %d", uid)...), nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fetchErr != nil {
+		return nil, f.fetchErr
+	}
+	h, ok := f.msgs[uid]
+	if !ok {
+		return nil, imap.ErrNoSuchMessage
+	}
+	return append(slices.Clone(h), fmt.Sprintf("body of %d", uid)...), nil
 }
 
 func (f *fakeSession) Idle(ctx context.Context) error {

@@ -192,11 +192,11 @@ func TestParseFetchResponses(t *testing.T) {
 			in:   untagged(`* 5 FETCH (FLAGS (\Seen))`, "* 3 EXISTS", "* SEARCH 1"),
 			want: nil,
 		},
-    {
-      name: "full body with partial-fetch origin",
-      in:   []Untagged{{Line: "* 7 FETCH (UID 99 BODY[]<0> " + marker + ")", Literals: [][]byte{[]byte(hdr)}}},
-      want: []FetchedMessage{{SeqNum: 7, UID: 99, Body: []byte(hdr)}},
-    },
+		{
+			name: "full body with partial-fetch origin",
+			in:   []Untagged{{Line: "* 7 FETCH (UID 99 BODY[]<0> " + marker + ")", Literals: [][]byte{[]byte(hdr)}}},
+			want: []FetchedMessage{{SeqNum: 7, UID: 99, Body: []byte(hdr)}},
+		},
 		{name: "literal marker without data", in: untagged("* 7 FETCH (UID 99 " + section + " {5})"), wantErr: true},
 		{name: "literal length mismatch",
 			in:      []Untagged{{Line: "* 7 FETCH (UID 99 " + section + " {5})", Literals: [][]byte{[]byte("abc")}}},

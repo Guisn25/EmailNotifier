@@ -71,8 +71,8 @@ func TestSender(t *testing.T) {
 		{"unquoted name that looks like an address is rejected",
 			"From: a@evil.test <b@freedcamp.com>\r\n\r\n", "", "", true},
 		{"quoted name that looks like an address is kept as the name",
-			`From: "a@evil.test" <b@freedcamp.com>` + "\r\n\r\n", "a@evil.test", "b@freedcamp.com", false},	
-  }
+			`From: "a@evil.test" <b@freedcamp.com>` + "\r\n\r\n", "a@evil.test", "b@freedcamp.com", false},
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h, err := ParseHeaders([]byte(tt.from))
