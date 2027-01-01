@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Guisn25/EmailNotifier/internal/filter"
 	"github.com/Guisn25/EmailNotifier/internal/imap"
+	"github.com/Guisn25/EmailNotifier/internal/notify"
 	"github.com/Guisn25/EmailNotifier/internal/pipeline"
 	"github.com/Guisn25/EmailNotifier/internal/store"
 	"github.com/Guisn25/EmailNotifier/internal/watcher"
@@ -36,18 +38,19 @@ func run(user, pass string) error {
 		return err
 	}
 
+	desktop, err := notify.NewDesktop()
+	if err != nil {
+		return err
+	}
+	batcher := notify.NewBatcher(6*time.Second, desktop.Send, nil)
+	defer batcher.Close()
+
 	handle, err := pipeline.New(pipeline.Config{
 		TrustedDomains: []string{"freedcamp.com", "mail.freedcamp.com"},
 		Sink: func(ctx context.Context, n filter.Notification) error {
-			fmt.Printf("[%s] %q\n", n.Project, n.Title)
-			for _, l := range n.Lines {
-				fmt.Printf("    %q\n", l)
-			}
-			if n.Link != "" {
-				fmt.Printf("    link: %s\n", n.Link)
-			}
-      fmt.Println()
-			return nil
+			return batcher.Send(ctx, notify.Message{
+				Project: n.Project, Title: n.Title, Lines: n.Lines, Link: n.Link,
+			})
 		},
 	})
 	if err != nil {
